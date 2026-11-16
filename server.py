@@ -5,14 +5,19 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 
-def search(path, query):
+def load(path):
     with path.open(encoding="utf-8") as source:
         records = [json.loads(line) for line in source]
+    records.sort(key=lambda record: (-record["score"], record["id"]))
+    return records
+
+
+def search(records, query):
+    query = query.lower()
     matches = []
     for record in records:
-        if query.lower() in record["title"].lower():
+        if query in record["title"].lower():
             matches.append(record)
-    matches.sort(key=lambda record: (-record["score"], record["id"]))
     return {"total": len(matches), "items": matches[:10]}
 
 
@@ -40,7 +45,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": "expected one q, 1..64 characters"})
             return
         try:
-            result = search(self.server.data_path, queries[0])
+            info = self.server.data_path.stat()
+            stamp = (info.st_mtime_ns, info.st_size)
+            if stamp != self.server.stamp:
+                self.server.records = load(self.server.data_path)
+                self.server.stamp = stamp
+            result = search(self.server.records, queries[0])
         except (OSError, ValueError, KeyError, TypeError):
             self.reply(500, {"error": "cannot read catalog"})
             return
@@ -57,6 +67,8 @@ def main():
         parser.error(f"catalog does not exist: {args.data}")
     with HTTPServer((args.host, args.port), Handler) as server:
         server.data_path = args.data
+        server.records = None
+        server.stamp = None
         print(f"listening on http://{args.host}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
